@@ -169,10 +169,11 @@
     1、对事物拥有强烈的好奇心
     2、对不确定性保持乐观
     3、不甘于平庸
-    4、拥有强烈的个人价值观
-    5、对所做的事业愿意全身心投入
+    4、执行力强
+    5、拥有强烈的个人价值观
+    6、对所做的事业愿意全身心投入
 
-    联系VX:chao_1241503759
+    联系VX:chao_1241503759，添加请说明来意！
 
    官方QQ群号：245513673 <a target="_blank"  href="//shang.qq.com/wpa/qunwpa?idkey=c876012ca4131bfdb6a32c9e5b4cde730b686fa1d20cc2ebd795a0fe2760b5d8"><img border="0" src="//pub.idqqimg.com/wpa/images/group.png" alt="J-IM朋友圈" title="J-IM朋友圈"></a><br>
    想加入优质微信群的朋友，先进入QQ群后私聊我视情况拉入！
