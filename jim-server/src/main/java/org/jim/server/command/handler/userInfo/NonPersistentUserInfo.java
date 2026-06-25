@@ -48,7 +48,12 @@ public class NonPersistentUserInfo implements IUserInfo {
             return cloneUser;
             //所有用户(在线+离线);
         }else if(UserStatusType.ALL.getNumber() == type){
-            return user;
+            //更新缓存群组中用户在线状态
+            List<Group> allFriends = initOnlineUserFriendsGroups(user.getFriends(), UserStatusType.ALL.getNumber(), FRIEND_GROUP_FLAG);
+            cloneUser.setFriends(allFriends);
+            List<Group> allGroups = initOnlineUserFriendsGroups(user.getGroups(), UserStatusType.ALL.getNumber(), GROUP_FLAG);
+            cloneUser.setGroups(allGroups);
+            return cloneUser;
         }
         return user;
     }
@@ -67,25 +72,25 @@ public class NonPersistentUserInfo implements IUserInfo {
         List<Group> resultGroups = new ArrayList<Group>();
         groups.forEach(group -> {
             Group cloneGroup = group.clone();
-            List<User> users = null;
-            if(FRIEND_GROUP_FLAG == flag){
-                users = group.getUsers();
-            }else if(GROUP_FLAG == flag){
-                users = ImServerKit.getUsersByGroup(group.getGroupId());
-            }
             resultGroups.add(cloneGroup);
-            if(CollectionUtils.isEmpty(users))return;
+
+            List<User> users = group.getUsers();
+            if (CollectionUtils.isEmpty(users)) return;
             List<User> cloneUsers = new ArrayList<User>();
-            users.forEach(user -> {
+            for (User user : users) {
+                User targetUser = user.clone();
                 User onlineUser = ImServerKit.getUser(user.getUserId());
-                //在线
-                if(onlineUser != null && UserStatusType.ONLINE.getNumber() == type){
+                if (onlineUser != null && UserStatusType.ONLINE.getNumber() == type) {
+                    //在线
                     cloneUsers.add(onlineUser.clone());
-                //离线
-                }else if(onlineUser == null && UserStatusType.OFFLINE.getNumber() == type){
-                    cloneUsers.add(onlineUser.clone());
+                } else if (onlineUser == null && UserStatusType.OFFLINE.getNumber() == type) {
+                    //离线
+                    cloneUsers.add(targetUser);
+                } else if (UserStatusType.ALL.getNumber() == type) {
+                    //所有用户(在线+离线)最新状态
+                    cloneUsers.add(onlineUser != null ? onlineUser.clone() : targetUser);
                 }
-            });
+            }
             cloneGroup.setUsers(cloneUsers);
         });
         return resultGroups;
