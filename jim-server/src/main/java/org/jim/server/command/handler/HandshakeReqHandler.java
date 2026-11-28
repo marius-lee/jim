@@ -8,6 +8,7 @@ import org.jim.core.packets.Command;
 import org.jim.core.ws.WsSessionContext;
 import org.jim.server.JimServerAPI;
 import org.jim.server.command.AbstractCmdHandler;
+import org.jim.server.metrics.MetricsRegistry;
 import org.jim.server.processor.handshake.HandshakeCmdProcessor;
 
 import java.util.Objects;
@@ -33,9 +34,13 @@ public class HandshakeReqHandler extends AbstractCmdHandler {
 			return null;
 		}
 		JimServerAPI.send(channelContext, handShakePacket);
-		WsSessionContext wsSessionContext = (WsSessionContext) channelContext.getSessionContext();
-		HttpRequest request = wsSessionContext.getHandshakeRequestPacket();
+		HttpRequest request = null;
+		Object sessionContext = channelContext.getSessionContext();
+		if(sessionContext instanceof WsSessionContext){
+			request = ((WsSessionContext) sessionContext).getHandshakeRequestPacket();
+		}
 		handshakeProcessor.onAfterHandshake(request, channelContext);
+		MetricsRegistry.inc("handshake.success");
 		return null;
 	}
 

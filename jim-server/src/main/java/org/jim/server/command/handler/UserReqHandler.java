@@ -54,6 +54,8 @@ public class UserReqHandler extends AbstractCmdHandler {
 		if(Objects.isNull(UserStatusType.valueOf(type))){
 			return ProtocolManager.Converter.respPacket(new RespBody(Command.COMMAND_GET_USER_RESP, ImStatus.C10004), imChannelContext);
 		}
+		// 回填归一化 type，避免下游 IUserInfo 实现拆箱空指针。
+		userReqBody.setType(type);
 		RespBody resPacket = new RespBody(Command.COMMAND_GET_USER_RESP);
 		ImServerConfig imServerConfig = ImConfig.Global.get();
 		//是否开启持久化;
@@ -64,13 +66,13 @@ public class UserReqHandler extends AbstractCmdHandler {
 			resPacket.setData(nonPersistentUserInfo.getUserInfo(userReqBody, imChannelContext));
 		}
 		//在线用户
-		if(UserStatusType.ONLINE.getNumber() == userReqBody.getType()){
+		if(UserStatusType.ONLINE.getNumber() == type){
 			resPacket.setCode(ImStatus.C10005.getCode()).setMsg(ImStatus.C10005.getMsg());
 			//离线用户;
-		}else if(UserStatusType.OFFLINE.getNumber() == userReqBody.getType()){
+		}else if(UserStatusType.OFFLINE.getNumber() == type){
 			resPacket.setCode(ImStatus.C10006.getCode()).setMsg(ImStatus.C10006.getMsg());
 			//在线+离线用户;
-		}else if(UserStatusType.ALL.getNumber() == userReqBody.getType()){
+		}else if(UserStatusType.ALL.getNumber() == type){
 			resPacket.setCode(ImStatus.C10003.getCode()).setMsg(ImStatus.C10003.getMsg());
 		}
 		return ProtocolManager.Converter.respPacket(resPacket, imChannelContext);

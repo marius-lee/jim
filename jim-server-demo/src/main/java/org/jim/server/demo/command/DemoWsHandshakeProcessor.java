@@ -23,6 +23,10 @@ public class DemoWsHandshakeProcessor extends WsHandshakeProcessor {
 
 	@Override
 	public void onAfterHandshake(ImPacket packet, ImChannelContext imChannelContext) throws ImException {
+		// TCP 握手路径没有 HTTP 请求对象，直接跳过 demo 的自动登录逻辑。
+		if(!(packet instanceof HttpRequest)){
+			return;
+		}
 		LoginReqHandler loginHandler = (LoginReqHandler)CommandManager.getCommand(Command.COMMAND_LOGIN_REQ);
 		HttpRequest request = (HttpRequest)packet;
 		String username = request.getParams().get("username") == null ? null : (String)request.getParams().get("username")[0];

@@ -6,11 +6,22 @@ package org.jim.server;
 import com.google.common.base.Stopwatch;
 import org.jim.core.ImConst;
 import org.jim.core.cache.redis.RedissonTemplate;
+import org.jim.core.packets.Command;
 import org.jim.server.cluster.redis.RedisCluster;
 import org.jim.server.cluster.redis.RedisClusterConfig;
+import org.jim.server.command.CommandManager;
+import org.jim.server.command.handler.ChatReqHandler;
+import org.jim.server.command.handler.LoginReqHandler;
 import org.jim.server.config.ImServerConfig;
+import org.jim.server.config.PersistenceConfig;
+import org.jim.server.config.SecurityConfig;
+import org.jim.server.metrics.MetricsRegistry;
+import org.jim.server.processor.chat.JdbcReliableChatProcessor;
+import org.jim.server.processor.login.JwtLoginProcessor;
 import org.jim.server.protocol.ProtocolManager;
 import org.jim.server.helper.redis.RedisMessageHelper;
+import org.jim.server.security.JdbcAccountStore;
+import org.jim.server.store.JdbcMessageStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.tio.server.ServerTioConfig;
@@ -48,8 +59,61 @@ public class JimServer {
 				}
 			}
 		}
+		initIndustrialization(imServerConfig);
 		ProtocolManager.init();
+		MetricsRegistry.inc("server.init");
 		tioServer = new TioServer((ServerTioConfig)imServerConfig.getTioConfig());
+	}
+
+	/**
+	 * 工业化一期装配：按配置注入 JDBC 消息存储与 JWT 登录处理器。
+	 * 所有装配都是开关化的，默认不改变旧行为。
+	 */
+	private void initIndustrialization(ImServerConfig config){
+		SecurityConfig securityConfig = config.getSecurityConfig();
+		if(securityConfig == null){
+			securityConfig = new SecurityConfig();
+			config.setSecurityConfig(securityConfig);
+		}
+		PersistenceConfig persistenceConfig = config.getPersistenceConfig();
+		if(persistenceConfig == null){
+			persistenceConfig = new PersistenceConfig();
+			config.setPersistenceConfig(persistenceConfig);
+		}
+
+		if(persistenceConfig.isJdbcEnabled() && persistenceConfig.getMessageStore() == null){
+			persistenceConfig.setMessageStore(new JdbcMessageStore(
+					persistenceConfig.getJdbcUrl(),
+					persistenceConfig.getJdbcUser(),
+					persistenceConfig.getJdbcPassword()));
+		}
+		if(persistenceConfig.isJdbcEnabled() && persistenceConfig.getMessageStore() != null){
+			ChatReqHandler chatReqHandler = CommandManager.getCommand(Command.COMMAND_CHAT_REQ, ChatReqHandler.class);
+			if(chatReqHandler != null){
+				chatReqHandler.setSingleProcessor(new JdbcReliableChatProcessor(persistenceConfig.getMessageStore()));
+				log.info("J-IM reliable message store enabled: MySQL");
+			}
+		}
+
+		if(securityConfig.isJwtEnabled()){
+			if(securityConfig.getAccountStore() == null && persistenceConfig.isJdbcEnabled()){
+				securityConfig.setAccountStore(new JdbcAccountStore(
+						persistenceConfig.getJdbcUrl(),
+						persistenceConfig.getJdbcUser(),
+						persistenceConfig.getJdbcPassword()));
+			}
+			LoginReqHandler loginReqHandler = CommandManager.getCommand(Command.COMMAND_LOGIN_REQ, LoginReqHandler.class);
+			if(loginReqHandler != null){
+				if(securityConfig.getAccountStore() != null){
+					loginReqHandler.setSingleProcessor(new JwtLoginProcessor(
+							securityConfig.getAccountStore(), securityConfig.tokenProvider()));
+					log.info("J-IM security mode enabled: JWT");
+				}else{
+					log.warn("JWT mode enabled but no AccountStore configured; login will fail. "
+							+ "Set jim.store.jdbc.enabled=true or inject an AccountStore.");
+				}
+			}
+		}
 	}
 	
 	public void start() throws IOException {

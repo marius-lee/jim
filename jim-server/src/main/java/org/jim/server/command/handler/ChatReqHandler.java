@@ -12,6 +12,7 @@ import org.jim.server.ImServerChannelContext;
 import org.jim.server.JimServerAPI;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.config.ImServerConfig;
+import org.jim.server.metrics.MetricsRegistry;
 import org.jim.server.protocol.ProtocolManager;
 import org.jim.server.queue.MsgQueueRunnable;
 import org.jim.server.util.ChatKit;
@@ -31,16 +32,21 @@ public class ChatReqHandler extends AbstractCmdHandler {
 			throw new ImException("body is null");
 		}
 		ChatBody chatBody = ChatKit.toChatBody(packet.getBody(), channelContext);
-		packet.setBody(chatBody.toByte());
-		//聊天数据格式不正确
-		if(chatBody == null || ChatType.forNumber(chatBody.getChatType()) == null){
-			ImPacket respChatPacket = ProtocolManager.Packet.dataInCorrect(channelContext);
-			return respChatPacket;
+		//聊天数据格式不正确：先判空再序列化，避免空指针
+		if(chatBody == null || chatBody.getChatType() == null || ChatType.forNumber(chatBody.getChatType()) == null){
+			MetricsRegistry.inc("chat.invalid");
+			return ProtocolManager.Packet.dataInCorrect(channelContext);
 		}
+		packet.setBody(chatBody.toByte());
 		//异步调用业务处理消息接口
 		MsgQueueRunnable msgQueueRunnable = getMsgQueueRunnable(imServerChannelContext);
+		if(msgQueueRunnable == null){
+			MetricsRegistry.inc("chat.queue.missing");
+			return ProtocolManager.Packet.dataInCorrect(channelContext);
+		}
 		msgQueueRunnable.addMsg(chatBody);
 		msgQueueRunnable.executor.execute(msgQueueRunnable);
+		MetricsRegistry.inc("chat.received");
 		ImPacket chatPacket = new ImPacket(Command.COMMAND_CHAT_REQ,new RespBody(Command.COMMAND_CHAT_REQ,chatBody).toByte());
 		//设置同步序列号;
 		chatPacket.setSynSeq(packet.getSynSeq());
@@ -51,9 +57,11 @@ public class ChatReqHandler extends AbstractCmdHandler {
 			String toId = chatBody.getTo();
 			if(ChatKit.isOnline(toId, isStore)){
 				JimServerAPI.sendToUser(toId, chatPacket);
+				MetricsRegistry.inc("chat.success");
 				//发送成功响应包
 				return ProtocolManager.Packet.success(channelContext);
 			}else{
+				MetricsRegistry.inc("chat.offline");
 				//用户不在线响应包
 				return ProtocolManager.Packet.offline(channelContext);
 			}
@@ -61,6 +69,7 @@ public class ChatReqHandler extends AbstractCmdHandler {
 		}else if(ChatType.CHAT_TYPE_PUBLIC.getNumber() == chatBody.getChatType()){
 			String groupId = chatBody.getGroupId();
 			JimServerAPI.sendToGroup(groupId, chatPacket);
+			MetricsRegistry.inc("chat.group");
 			//发送成功响应包
 			return ProtocolManager.Packet.success(channelContext);
 		}
@@ -79,6 +88,9 @@ public class ChatReqHandler extends AbstractCmdHandler {
 	 */
 	private MsgQueueRunnable getMsgQueueRunnable(ImServerChannelContext imServerChannelContext){
 		MsgQueueRunnable msgQueueRunnable = (MsgQueueRunnable)imServerChannelContext.getMsgQue();
+		if(msgQueueRunnable == null){
+			return null;
+		}
 		if(Objects.nonNull(msgQueueRunnable.getProtocolCmdProcessor())){
 			return msgQueueRunnable;
 		}

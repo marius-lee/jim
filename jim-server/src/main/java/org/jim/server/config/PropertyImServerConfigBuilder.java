@@ -43,6 +43,20 @@ public class PropertyImServerConfigBuilder extends ImServerConfigBuilder<ImServe
 	@Override
 	public ImServerConfig build()throws Exception {
 		super.build();
+
+		SecurityConfig securityConfig = new SecurityConfig();
+		securityConfig.setMode(PropUtil.get("jim.security.mode", SecurityConfig.MODE_SIMPLE));
+		securityConfig.setJwtSecret(PropUtil.get("jim.security.jwt.secret", securityConfig.getJwtSecret()));
+		securityConfig.setJwtIssuer(PropUtil.get("jim.security.jwt.issuer", securityConfig.getJwtIssuer()));
+		securityConfig.setJwtTtlSeconds(PropUtil.getLong("jim.security.jwt.ttl.seconds", securityConfig.getJwtTtlSeconds()));
+		securityConfig.setPasswordIterations(PropUtil.getInt("jim.security.password.iterations", securityConfig.getPasswordIterations()));
+
+		PersistenceConfig persistenceConfig = new PersistenceConfig();
+		persistenceConfig.setJdbcEnabled(PropUtil.getBoolean("jim.store.jdbc.enabled", Boolean.FALSE));
+		persistenceConfig.setJdbcUrl(PropUtil.get("jim.jdbc.url", ""));
+		persistenceConfig.setJdbcUser(PropUtil.get("jim.jdbc.user", ""));
+		persistenceConfig.setJdbcPassword(PropUtil.get("jim.jdbc.password", ""));
+
 		return ImServerConfig.newBuilder()
 				.bindIp(PropUtil.get("jim.bind.ip"))
 				.bindPort(PropUtil.getInt("jim.port"))
@@ -51,6 +65,10 @@ public class PropertyImServerConfigBuilder extends ImServerConfigBuilder<ImServe
 				.httConfig(this.httpConfig)
 				.wsConfig(this.wsConfig)
 				.serverListener(this.serverListener)
-				.isCluster(PropUtil.get("jim.cluster")).build();
+				.isCluster(PropUtil.get("jim.cluster"))
+				.isSSL(PropUtil.get("jim.ssl", ImServerConfig.OFF))
+				.securityConfig(securityConfig)
+				.persistenceConfig(persistenceConfig)
+				.build();
 	}
 }

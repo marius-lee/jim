@@ -1,0 +1,234 @@
+package org.jim.server.store;
+
+import com.alibaba.fastjson.JSON;
+import org.jim.core.packets.ChatBody;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * MySQL 可靠消息存储实现。
+ * 一期直连 DriverManager；二期应替换为连接池并增加慢查询监控。
+ */
+public class JdbcMessageStore implements ReliableMessageStore {
+
+    private static final int MAX_OFFLINE_LIMIT = 1000;
+    private static final int MAX_HISTORY_LIMIT = 1000;
+
+    private final String url;
+    private final String user;
+    private final String password;
+
+    static {
+        try {
+            Class.forName("com.mysql.jdbc.Driver");
+        } catch (ClassNotFoundException ignored) {
+            // JDBC 4 自动加载。
+        }
+    }
+
+    public JdbcMessageStore(String url, String user, String password) {
+        this.url = url;
+        this.user = user;
+        this.password = password;
+    }
+
+    @Override
+    public boolean save(ChatBody chatBody) {
+        if (chatBody == null || chatBody.getId() == null) {
+            return false;
+        }
+        String sql = "INSERT IGNORE INTO im_message"
+                + "(msg_id, chat_type, from_id, to_id, group_id, msg_type, content, create_time, extras) "
+                + "VALUES(?,?,?,?,?,?,?,?,?)";
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            bindMessage(ps, chatBody);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("save message failed, msgId=" + chatBody.getId(), e);
+        }
+    }
+
+    @Override
+    public boolean exists(String messageId) {
+        if (messageId == null) {
+            return false;
+        }
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM im_message WHERE msg_id = ?")) {
+            ps.setString(1, messageId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("check message failed, msgId=" + messageId, e);
+        }
+    }
+
+    @Override
+    public boolean enqueue(String userId, ChatBody chatBody) {
+        if (userId == null || chatBody == null || chatBody.getId() == null) {
+            return false;
+        }
+        String sql = "INSERT IGNORE INTO im_offline_queue"
+                + "(user_id, msg_id, chat_type, from_id, to_id, group_id, msg_type, content, create_time, extras) "
+                + "VALUES(?,?,?,?,?,?,?,?,?,?)";
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            bindMessage(ps, chatBody, 2);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("enqueue offline message failed, msgId=" + chatBody.getId(), e);
+        }
+    }
+
+    @Override
+    public List<ChatBody> offlineMessages(String userId, String peerId, String groupId) {
+        if (userId == null) {
+            return Collections.emptyList();
+        }
+        StringBuilder sql = new StringBuilder(
+                "SELECT msg_id, chat_type, from_id, to_id, group_id, msg_type, content, create_time, extras "
+                        + "FROM im_offline_queue WHERE user_id = ?");
+        List<Object> params = new ArrayList<Object>();
+        params.add(userId);
+
+        if (groupId != null && groupId.length() > 0) {
+            sql.append(" AND group_id = ?");
+            params.add(groupId);
+        } else if (peerId != null && peerId.length() > 0) {
+            sql.append(" AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))");
+            params.add(userId);
+            params.add(peerId);
+            params.add(peerId);
+            params.add(userId);
+        }
+        sql.append(" ORDER BY create_time ASC LIMIT ").append(MAX_OFFLINE_LIMIT);
+
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            bindParams(ps, params);
+            return readMessages(ps.executeQuery());
+        } catch (SQLException e) {
+            throw new IllegalStateException("query offline messages failed, userId=" + userId, e);
+        }
+    }
+
+    @Override
+    public void confirmOffline(String userId, String messageId) {
+        if (userId == null || messageId == null) {
+            return;
+        }
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "DELETE FROM im_offline_queue WHERE user_id = ? AND msg_id = ?")) {
+            ps.setString(1, userId);
+            ps.setString(2, messageId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("confirm offline message failed, msgId=" + messageId, e);
+        }
+    }
+
+    @Override
+    public List<ChatBody> historyMessages(String userId, String peerId, String groupId,
+                                          Double beginTime, Double endTime, Integer offset, Integer count) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT msg_id, chat_type, from_id, to_id, group_id, msg_type, content, create_time, extras "
+                        + "FROM im_message WHERE 1=1");
+        List<Object> params = new ArrayList<Object>();
+
+        if (groupId != null && groupId.length() > 0) {
+            sql.append(" AND chat_type = 1 AND group_id = ?");
+            params.add(groupId);
+        } else if (peerId != null && peerId.length() > 0) {
+            sql.append(" AND chat_type = 2 AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))");
+            params.add(userId);
+            params.add(peerId);
+            params.add(peerId);
+            params.add(userId);
+        } else if (userId != null && userId.length() > 0) {
+            sql.append(" AND (from_id = ? OR to_id = ?)");
+            params.add(userId);
+            params.add(userId);
+        }
+
+        if (beginTime != null) {
+            sql.append(" AND create_time >= ?");
+            params.add(beginTime.longValue());
+        }
+        if (endTime != null) {
+            sql.append(" AND create_time <= ?");
+            params.add(endTime.longValue());
+        }
+        sql.append(" ORDER BY create_time DESC LIMIT ?,?");
+        int safeOffset = offset == null || offset < 0 ? 0 : offset;
+        int safeCount = count == null || count <= 0 ? 100 : Math.min(count, MAX_HISTORY_LIMIT);
+        params.add(safeOffset);
+        params.add(safeCount);
+
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            bindParams(ps, params);
+            return readMessages(ps.executeQuery());
+        } catch (SQLException e) {
+            throw new IllegalStateException("query history messages failed, userId=" + userId, e);
+        }
+    }
+
+    private void bindMessage(PreparedStatement ps, ChatBody chatBody) throws SQLException {
+        bindMessage(ps, chatBody, 1);
+    }
+
+    private void bindMessage(PreparedStatement ps, ChatBody chatBody, int startIndex) throws SQLException {
+        ps.setString(startIndex, chatBody.getId());
+        ps.setInt(startIndex + 1, chatBody.getChatType() == null ? 0 : chatBody.getChatType());
+        ps.setString(startIndex + 2, chatBody.getFrom());
+        ps.setString(startIndex + 3, chatBody.getTo());
+        ps.setString(startIndex + 4, chatBody.getGroupId());
+        ps.setInt(startIndex + 5, chatBody.getMsgType() == null ? 0 : chatBody.getMsgType());
+        ps.setString(startIndex + 6, chatBody.getContent());
+        ps.setLong(startIndex + 7, chatBody.getCreateTime() == null ? System.currentTimeMillis() : chatBody.getCreateTime());
+        ps.setString(startIndex + 8,
+                chatBody.getExtras() == null ? null : chatBody.getExtras().toJSONString());
+    }
+
+    private void bindParams(PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            ps.setObject(i + 1, params.get(i));
+        }
+    }
+
+    private List<ChatBody> readMessages(ResultSet rs) throws SQLException {
+        List<ChatBody> result = new ArrayList<ChatBody>();
+        while (rs.next()) {
+            ChatBody body = ChatBody.newBuilder()
+                    .from(rs.getString("from_id"))
+                    .to(rs.getString("to_id"))
+                    .chatType(rs.getInt("chat_type"))
+                    .msgType(rs.getInt("msg_type"))
+                    .content(rs.getString("content"))
+                    .groupId(rs.getString("group_id"))
+                    .build();
+            body.setId(rs.getString("msg_id"));
+            body.setCreateTime(rs.getLong("create_time"));
+            String extras = rs.getString("extras");
+            if (extras != null && extras.length() > 0) {
+                body.setExtras(JSON.parseObject(extras));
+            }
+            result.add(body);
+        }
+        return result;
+    }
+
+    private Connection getConnection() throws SQLException {
+        if (url == null || url.length() == 0) {
+            throw new SQLException("jim.jdbc.url is not configured");
+        }
+        return DriverManager.getConnection(url, user, password);
+    }
+}

@@ -51,6 +51,14 @@ public class ImServerConfig extends ImConfig {
      */
     private WsConfig wsConfig;
     /**
+     * 安全配置（鉴权模式、JWT、账号体系）;
+     */
+    private SecurityConfig securityConfig;
+    /**
+     * 可信持久化配置（MySQL）;
+     */
+    private PersistenceConfig persistenceConfig;
+    /**
      * 开启
      */
     public static String ON = "on";
@@ -108,6 +116,10 @@ public class ImServerConfig extends ImConfig {
 
         private WsConfig wsConfig;
 
+        private SecurityConfig securityConfig;
+
+        private PersistenceConfig persistenceConfig;
+
         @Override
         protected Builder getThis() {
             return this;
@@ -148,6 +160,16 @@ public class ImServerConfig extends ImConfig {
             return getThis();
         }
 
+        public Builder securityConfig(SecurityConfig securityConfig){
+            this.securityConfig = securityConfig;
+            return getThis();
+        }
+
+        public Builder persistenceConfig(PersistenceConfig persistenceConfig){
+            this.persistenceConfig = persistenceConfig;
+            return getThis();
+        }
+
         @Override
         public ImServerConfig build(){
             ImServerConfig imServerConfig = new ImServerConfig(new DefaultImServerHandler(), this.imServerListener);
@@ -162,6 +184,8 @@ public class ImServerConfig extends ImConfig {
             imServerConfig.setCluster(this.cluster);
             imServerConfig.setHttpConfig(this.httpConfig);
             imServerConfig.setWsConfig(this.wsConfig);
+            imServerConfig.setSecurityConfig(this.securityConfig == null ? new SecurityConfig() : this.securityConfig);
+            imServerConfig.setPersistenceConfig(this.persistenceConfig == null ? new PersistenceConfig() : this.persistenceConfig);
             imServerConfig.setHeartbeatTimeout(this.heartbeatTimeout);
             imServerConfig.setImGroupListener(this.imGroupListener);
             imServerConfig.setImUserListener(this.imUserListener);
@@ -250,5 +274,21 @@ public class ImServerConfig extends ImConfig {
 
     public ImServerHandler getImServerHandler() {
         return imServerHandler;
+    }
+
+    public SecurityConfig getSecurityConfig() {
+        return securityConfig;
+    }
+
+    public void setSecurityConfig(SecurityConfig securityConfig) {
+        this.securityConfig = securityConfig;
+    }
+
+    public PersistenceConfig getPersistenceConfig() {
+        return persistenceConfig;
+    }
+
+    public void setPersistenceConfig(PersistenceConfig persistenceConfig) {
+        this.persistenceConfig = persistenceConfig;
     }
 }

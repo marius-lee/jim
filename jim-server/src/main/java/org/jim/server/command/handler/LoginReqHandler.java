@@ -12,6 +12,7 @@ import org.jim.server.ImServerChannelContext;
 import org.jim.server.JimServerAPI;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.command.CommandManager;
+import org.jim.server.metrics.MetricsRegistry;
 import org.jim.server.processor.login.LoginCmdProcessor;
 import org.jim.server.config.ImServerConfig;
 import org.jim.server.protocol.ProtocolManager;
@@ -32,42 +33,50 @@ public class LoginReqHandler extends AbstractCmdHandler {
 	@Override
 	public ImPacket handler(ImPacket packet, ImChannelContext imChannelContext) throws ImException {
 		ImServerChannelContext imServerChannelContext = (ImServerChannelContext)imChannelContext;
-		LoginReqBody loginReqBody = JsonKit.toBean(packet.getBody(), LoginReqBody.class);
+		LoginReqBody loginReqBody = packet.getBody() == null
+				? null : JsonKit.toBean(packet.getBody(), LoginReqBody.class);
+		if(loginReqBody == null){
+			MetricsRegistry.inc("login.failed");
+			return ProtocolManager.Converter.respPacket(LoginRespBody.failed("invalid login body"), imChannelContext);
+		}
+
 		LoginCmdProcessor loginProcessor = this.getSingleProcessor(LoginCmdProcessor.class);
-		LoginRespBody loginRespBody = LoginRespBody.success();
-		User user = getUserByProcessor(imChannelContext, loginProcessor, loginReqBody, loginRespBody);
-		IProtocol protocol = imServerChannelContext.getProtocolHandler().getProtocol();
+		LoginRespBody loginRespBody = loginProcessor == null
+				? LoginRespBody.success() : loginProcessor.doLogin(loginReqBody, imChannelContext);
+
+		if (Objects.isNull(loginRespBody) || Objects.isNull(loginRespBody.getCode())
+				|| loginRespBody.getCode() != ImStatus.C10007.getCode()) {
+			MetricsRegistry.inc("login.failed");
+			if(loginProcessor != null){
+				loginProcessor.onFailed(imChannelContext);
+			}
+			LoginRespBody failedBody = loginRespBody == null ? LoginRespBody.failed() : loginRespBody;
+			JimServerAPI.bSend(imChannelContext, ProtocolManager.Converter.respPacket(failedBody, imChannelContext));
+			JimServerAPI.remove(imChannelContext, "userId or token is incorrect");
+			return null;
+		}
+
+		// 优先使用 doLogin 返回的 user（JWT 模式下 token/user 均在此返回），兼容旧 processor。
+		User user = loginRespBody.getUser();
+		if(user == null && loginProcessor != null){
+			user = loginProcessor.getUser(loginReqBody, imChannelContext);
+		}
+		if(user == null){
+			user = User.newBuilder().userId(loginReqBody.getUserId())
+					.status(UserStatusType.ONLINE.getStatus()).build();
+		}
+
+		IProtocol protocol = imServerChannelContext.getProtocolHandler() == null
+				? null : imServerChannelContext.getProtocolHandler().getProtocol();
 		user.setTerminal(Objects.isNull(protocol) ? Protocol.UNKNOWN : protocol.name());
 		JimServerAPI.bindUser(imServerChannelContext, user);
 		//初始化绑定或者解绑群组;
 		initGroup(imChannelContext, user);
-		loginProcessor.onSuccess(user, imChannelContext);
+		if(loginProcessor != null){
+			loginProcessor.onSuccess(user, imChannelContext);
+		}
+		MetricsRegistry.inc("login.success");
 		return ProtocolManager.Converter.respPacket(loginRespBody, imChannelContext);
-	}
-
-	/**
-	 * 根据用户配置的自定义登录处理器获取业务组装的User信息
-	 * @param imChannelContext 通道上下文
-	 * @param loginProcessor 登录自定义业务处理器
-	 * @param loginReqBody 登录请求体
-	 * @param loginRespBody 登录响应体
-	 * @return 用户组装的User信息
-	 * @throws ImException
-	 */
-	private User getUserByProcessor(ImChannelContext imChannelContext, LoginCmdProcessor loginProcessor, LoginReqBody loginReqBody, LoginRespBody loginRespBody)throws ImException{
-		if(Objects.isNull(loginProcessor)){
-			User user = User.newBuilder().userId(loginReqBody.getUserId()).status(UserStatusType.ONLINE.getStatus()).build();
-			return user;
-		}
-		loginRespBody = loginProcessor.doLogin(loginReqBody, imChannelContext);
-		if (Objects.isNull(loginRespBody) || loginRespBody.getCode() != ImStatus.C10007.getCode()) {
-			log.error("login failed, userId:{}, password:{}", loginReqBody.getUserId(), loginReqBody.getPassword());
-			loginProcessor.onFailed(imChannelContext);
-			JimServerAPI.bSend(imChannelContext, ProtocolManager.Converter.respPacket(loginRespBody, imChannelContext));
-			JimServerAPI.remove(imChannelContext, "userId or token is incorrect");
-			return null;
-		}
-		return loginProcessor.getUser(loginReqBody, imChannelContext);
 	}
 
 	/**

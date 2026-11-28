@@ -3,6 +3,7 @@
  */
 package org.jim.server.protocol.http.api;
 
+import org.jim.core.JimVersion;
 import org.jim.core.ImChannelContext;
 import org.jim.core.ImPacket;
 import org.jim.core.ImStatus;
@@ -20,6 +21,9 @@ import org.jim.server.protocol.http.annotation.RequestPath;
 import org.jim.server.util.HttpResps;
 import org.tio.core.ChannelContext;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * 版本: [1.0]
  * 功能说明: Http协议消息发送控制器类
@@ -28,6 +32,18 @@ import org.tio.core.ChannelContext;
 @RequestPath(value = "/api")
 public class HttpApiController {
 	
+	/**
+	 * 健康检查（新增路由，不影响既有 API）：GET /api/health
+	 */
+	@RequestPath(value = "/health")
+	public HttpResponse health(HttpRequest request)throws Exception {
+		Map<String, Object> body = new LinkedHashMap<String, Object>();
+		body.put("status", "UP");
+		body.put("version", JimVersion.version);
+		body.put("timestamp", System.currentTimeMillis());
+		return HttpResps.json(request, body);
+	}
+
 	@RequestPath(value = "/message/send")
 	public HttpResponse chat(HttpRequest request, HttpConfig httpConfig, ImChannelContext channelContext)throws Exception {
 		HttpResponse response = new HttpResponse(request,httpConfig);
