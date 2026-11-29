@@ -82,7 +82,7 @@
 |---|---|---|---|
 | Phase 0 | 基线梳理 | 通读全部代码、输出差距清单 | 已完成 |
 | **Phase 1** | **核心可靠性与安全** | JWT/PBKDF2、账号 SPI、MySQL 消息存储、幂等、5 个 Handler 修复、健康/指标、配置模板、单元测试 | **本次实现** |
-| Phase 2 | 可靠投递增强 | 客户端 ACK(cmd 扩展)、服务端重试/序号/去重窗口、已读回执、离线确认改为 ACK 后删除 | 待做 |
+| Phase 2 | 可靠投递增强 | cmd=21 ACK、cmd=23 已读回执、序号去重窗口、在线超时重发、离线 ACK 后才删除 | 本次实现 |
 | Phase 3 | 治理与可观测 | Micrometer/Prometheus、慢查询与连接池监控、限流熔断、优雅停机、配置中心化 | 待做 |
 | Phase 4 | 规模化演进 | 独立网关层、连接分片、一致性哈希路由、跨节点消息总线（Kafka/Pulsar）、多机房 | 待做 |
 
@@ -178,6 +178,19 @@
 | `jim.jdbc.user` / `jim.jdbc.password` | 空 | 数据库账号 |
 | `jim.ssl` | `off` | 本次修复为真正生效 |
 
+### 7.1 二期配置键（全部默认关闭）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `jim.reliable.enabled` | `false` | 可靠投递总开关；关闭时 cmd 21/23 返回失败，不影响老客户端 |
+| `jim.reliable.ack.enabled` | `false` | 启用 cmd=21 ACK；收到 ACK 才删除 `im_offline_queue` 记录 |
+| `jim.reliable.offline.ackDelete.enabled` | `false` | 离线消息改为 ACK 后删除；与 `ack.enabled` 同时使用 |
+| `jim.reliable.ack.window.seconds` | `300` | ACK 等待/序号去重窗口 |
+| `jim.reliable.retry.enabled` | `false` | 启用在线消息 ACK 超时重发 worker |
+| `jim.reliable.retry.interval.ms` | `3000` | 重发间隔 |
+| `jim.reliable.retry.maxAttempts` | `3` | 最大重发次数；耗尽后转为离线队列 |
+| `jim.reliable.readReceipt.enabled` | `false` | 启用 cmd=23 已读回执，写入 `im_message_read` |
+
 ---
 
 ## 8. 认证与消息流程
@@ -234,6 +247,17 @@ JDBC 关闭 -> 原 MessageHelper(Redis) 路径
 5. 接收方离线时消息落 `im_offline_queue`；`cmd=19,type=0` 能取回并最终确认。
 6. `GET /api/health` 与 `GET /api/admin/metrics` 可用。
 
+### 9.3 二期验收标准
+
+1. `mvn -Dmaven.test.skip=false -pl jim-server -am test` 全部通过（含 cmd 21/23 协议与去重窗口测试）。
+2. 所有 `jim.reliable.*` 保持默认 false 时，启动/登录/WS 聊天/HTTP 发消息与一期完全一致。
+3. 打开 `jim.reliable.enabled=true` + `ack.enabled=true` + `offline.ackDelete.enabled=true`：
+   - `cmd=19,type=0` 拉取离线消息后，`im_offline_queue` 记录仍存在；
+   - 客户端发送 `cmd=21`，携带 `userId` 与 `msgIds`，返回 code=10022，记录才被删除。
+4. 重复 ACK（相同 `seq`）只处理一次，返回仍为成功。
+5. 打开 `retry.enabled=true`：在线接收方不 ACK 时，服务端按 `extras.seq` 重发；超过次数或对方离线后消息转入离线队列。
+6. 打开 `readReceipt.enabled=true`：`cmd=23` 成功后 `im_message_read` 有对应记录，返回 code=10024。
+
 ---
 
 ## 10. 构建与测试命令
@@ -268,19 +292,28 @@ java -cp .:lib/* org.jim.server.demo.ImServerDemoStart
 
 ---
 
-## 11. 已知一期限制（进入二期的原因）
+## 11. 二期已解决与剩余限制
 
-1. 离线消息仍是「拉取即确认」，不是严格 ACK；进程崩溃在「拉取后、客户端收到前」会丢消息。
-2. 每次 DB 操作新建连接，未使用连接池；万级在线需补 HikariCP/Druid（父 POM 已管理 Druid 版本）。
-3. 集群 `RedisCluster` 仍是 topic 广播；`toAll` 未走协议转换，二期修。
-4. 指标是进程内计数器，重启丢失；二期接 Micrometer/Prometheus。
-5. 未实现消息撤回、已读回执、好友/群组管理、推送、文件服务。
-6. JWT secret 为配置项，二期应接密钥管理/KMS 并支持轮换。
+### 11.1 二期已解决
+
+1. 离线消息默认仍是「拉取即确认」；打开 `jim.reliable.offline.ackDelete.enabled` 后改为严格 ACK，客户端 cmd=21 确认后才删除离线队列记录。
+2. 新增 cmd=21 ACK / cmd=23 已读回执，均默认关闭；老客户端与 cmd 1~20 不受影响。
+3. 新增应用层 `extras.seq`、序号去重窗口、在线超时重发；重试耗尽或对方离线时转入离线队列。
+4. 已读回执写入独立表 `im_message_read`，不改 `im_message` 结构。
+
+### 11.2 仍待后续阶段处理
+
+1. DB 操作仍每次新建连接，连接池（Druid/HikariCP）与慢查询监控放到 Phase 3。
+2. 集群 `RedisCluster` 仍是 topic 广播；跨节点 ACK 传播与 `toAll` 协议转换未完成。
+3. 指标仍是进程内计数器，重启丢失；Phase 3 接 Micrometer/Prometheus。
+4. Java 客户端 SDK 尚未内置自动 ACK；当前需要业务客户端显式发送 cmd=21/23。
+5. 群聊在线消息未做逐成员 ACK 重发；当前只对私聊做在线重发，群聊仍依赖离线队列兜底。
+6. 消息撤回、好友/群组管理、推送、文件服务与 JWT 密钥轮换仍不在本期范围。
 
 ---
 
 ## 12. 回滚策略
 
-- 配置回滚：`jim.security.mode=simple`、`jim.store.jdbc.enabled=false` 即可回到原有行为。
+- 配置回滚：`jim.security.mode=simple`、`jim.store.jdbc.enabled=false`、所有 `jim.reliable.*=false` 即可回到一期行为。
 - 代码回滚：一期新增类彼此独立，删除新增类并还原 7 个被修改文件即可。
 - 数据回滚：DB 表为新增表，不修改 Redis key 结构；可独立 drop。

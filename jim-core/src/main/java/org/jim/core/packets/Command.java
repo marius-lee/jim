@@ -167,6 +167,22 @@ public enum Command{
    * <code>COMMAND_GET_MESSAGE_RESP = 20;</code>
    */
   COMMAND_GET_MESSAGE_RESP(20),
+  /**
+   * 二期：消息确认请求（ACK）
+   */
+  COMMAND_MESSAGE_ACK_REQ(21),
+  /**
+   * 二期：消息确认响应
+   */
+  COMMAND_MESSAGE_ACK_RESP(22),
+  /**
+   * 二期：已读回执请求
+   */
+  COMMAND_MESSAGE_READ_REQ(23),
+  /**
+   * 二期：已读回执响应
+   */
+  COMMAND_MESSAGE_READ_RESP(24),
   ;
 
   public final int getNumber() {

@@ -1,5 +1,6 @@
 package org.jim.server.command.handler;
 
+import com.alibaba.fastjson.JSONObject;
 import org.jim.core.ImChannelContext;
 import org.jim.core.ImPacket;
 import org.jim.core.config.ImConfig;
@@ -12,7 +13,10 @@ import org.jim.server.ImServerChannelContext;
 import org.jim.server.JimServerAPI;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.config.ImServerConfig;
+import org.jim.server.config.PersistenceConfig;
+import org.jim.server.config.ReliableConfig;
 import org.jim.server.metrics.MetricsRegistry;
+import org.jim.server.reliable.ReliableSequence;
 import org.jim.server.protocol.ProtocolManager;
 import org.jim.server.queue.MsgQueueRunnable;
 import org.jim.server.util.ChatKit;
@@ -37,6 +41,19 @@ public class ChatReqHandler extends AbstractCmdHandler {
 			MetricsRegistry.inc("chat.invalid");
 			return ProtocolManager.Packet.dataInCorrect(channelContext);
 		}
+		ImServerConfig imServerConfig = ImConfig.Global.get();
+		ReliableConfig reliableConfig = imServerConfig == null ? null : imServerConfig.getReliableConfig();
+		PersistenceConfig persistenceConfig = imServerConfig == null ? null : imServerConfig.getPersistenceConfig();
+		boolean reliableRetry = reliableConfig != null && reliableConfig.isEnabled()
+				&& reliableConfig.isRetryEnabled() && persistenceConfig != null
+				&& persistenceConfig.getMessageStore() != null;
+		Long reliableSeq = null;
+		if(reliableRetry && ChatType.CHAT_TYPE_PRIVATE.getNumber() == chatBody.getChatType()){
+			JSONObject extras = chatBody.getExtras() == null ? new JSONObject() : chatBody.getExtras();
+			reliableSeq = ReliableSequence.next();
+			extras.put("seq", reliableSeq);
+			chatBody.setExtras(extras);
+		}
 		packet.setBody(chatBody.toByte());
 		//异步调用业务处理消息接口
 		MsgQueueRunnable msgQueueRunnable = getMsgQueueRunnable(imServerChannelContext);
@@ -50,13 +67,20 @@ public class ChatReqHandler extends AbstractCmdHandler {
 		ImPacket chatPacket = new ImPacket(Command.COMMAND_CHAT_REQ,new RespBody(Command.COMMAND_CHAT_REQ,chatBody).toByte());
 		//设置同步序列号;
 		chatPacket.setSynSeq(packet.getSynSeq());
-		ImServerConfig imServerConfig = ImConfig.Global.get();
-		boolean isStore = ImServerConfig.ON.equals(imServerConfig.getIsStore());
+		boolean isStore = imServerConfig != null && ImServerConfig.ON.equals(imServerConfig.getIsStore());
 		//私聊
 		if(ChatType.CHAT_TYPE_PRIVATE.getNumber() == chatBody.getChatType()){
 			String toId = chatBody.getTo();
 			if(ChatKit.isOnline(toId, isStore)){
 				JimServerAPI.sendToUser(toId, chatPacket);
+				if(reliableRetry && reliableSeq != null && reliableConfig.getPendingAckRegistry() != null){
+					reliableConfig.getPendingAckRegistry().register(
+							toId, chatBody.getId(), reliableSeq,
+							org.jim.server.reliable.PendingAckRegistry.TYPE_LIVE,
+							chatBody, reliableConfig.getRetryIntervalMs(),
+							reliableConfig.getRetryMaxAttempts(), reliableConfig.getAckWindowSeconds() * 1000L);
+					MetricsRegistry.inc("reliable.live.awaitAck");
+				}
 				MetricsRegistry.inc("chat.success");
 				//发送成功响应包
 				return ProtocolManager.Packet.success(channelContext);

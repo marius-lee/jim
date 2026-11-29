@@ -25,6 +25,25 @@ public interface ReliableMessageStore {
 
     void confirmOffline(String userId, String messageId);
 
+    /**
+     * 二期：标记离线消息已投递给客户端，等待 ACK。
+     * 默认空实现，老实现无需改动即可继续运行。
+     */
+    default void markDelivered(String userId, String messageId) {
+    }
+
+    /**
+     * 二期：记录客户端 ACK 已到达；由实现决定是否更新审计表。
+     */
+    default void markAcked(String userId, String messageId) {
+    }
+
+    /**
+     * 二期：记录已读回执。
+     */
+    default void markRead(String userId, String messageId, Long readTime) {
+    }
+
     /** 历史消息分页；beginTime/endTime 可为空，offset/count 可为空。 */
     List<ChatBody> historyMessages(String userId, String peerId, String groupId,
                                    Double beginTime, Double endTime, Integer offset, Integer count);

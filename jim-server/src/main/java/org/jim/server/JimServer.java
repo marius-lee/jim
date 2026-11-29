@@ -14,8 +14,11 @@ import org.jim.server.command.handler.ChatReqHandler;
 import org.jim.server.command.handler.LoginReqHandler;
 import org.jim.server.config.ImServerConfig;
 import org.jim.server.config.PersistenceConfig;
+import org.jim.server.config.ReliableConfig;
 import org.jim.server.config.SecurityConfig;
 import org.jim.server.metrics.MetricsRegistry;
+import org.jim.server.reliable.PendingAckRegistry;
+import org.jim.server.reliable.RetryScheduler;
 import org.jim.server.processor.chat.JdbcReliableChatProcessor;
 import org.jim.server.processor.login.JwtLoginProcessor;
 import org.jim.server.protocol.ProtocolManager;
@@ -39,6 +42,7 @@ public class JimServer {
 	private static Logger log = LoggerFactory.getLogger(JimServer.class);
 	private TioServer tioServer = null;
 	private ImServerConfig imServerConfig;
+	private RetryScheduler retryScheduler;
 
 	public JimServer(ImServerConfig imServerConfig){
 		this.imServerConfig = imServerConfig;
@@ -114,6 +118,36 @@ public class JimServer {
 				}
 			}
 		}
+
+		initReliableDelivery(config, persistenceConfig);
+	}
+
+	/**
+	 * 二期可靠投递装配：所有子能力都受 jim.reliable.* 开关控制，默认不改变旧行为。
+	 */
+	private void initReliableDelivery(ImServerConfig config, PersistenceConfig persistenceConfig){
+		ReliableConfig reliableConfig = config.getReliableConfig();
+		if(reliableConfig == null){
+			reliableConfig = new ReliableConfig();
+			config.setReliableConfig(reliableConfig);
+		}
+		if(!reliableConfig.isEnabled()){
+			return;
+		}
+		PendingAckRegistry registry = new PendingAckRegistry();
+		reliableConfig.setPendingAckRegistry(registry);
+
+		if(reliableConfig.isRetryEnabled() && persistenceConfig.getMessageStore() != null){
+			retryScheduler = new RetryScheduler(reliableConfig, registry, persistenceConfig.getMessageStore());
+			retryScheduler.start();
+			log.info("J-IM reliable delivery enabled: ack={}, retry={}, readReceipt={}, offlineAckDelete={}",
+					reliableConfig.isAckEnabled(), reliableConfig.isRetryEnabled(),
+					reliableConfig.isReadReceiptEnabled(), reliableConfig.isOfflineAckDeleteEnabled());
+		}else{
+			log.info("J-IM reliable delivery enabled: ack={}, readReceipt={}, offlineAckDelete={}, retry=off",
+					reliableConfig.isAckEnabled(), reliableConfig.isReadReceiptEnabled(),
+					reliableConfig.isOfflineAckDeleteEnabled());
+		}
 	}
 	
 	public void start() throws IOException {
@@ -125,6 +159,12 @@ public class JimServer {
 	}
 	
 	public void stop(){
-		tioServer.stop();
+		if(retryScheduler != null){
+			retryScheduler.stop();
+			retryScheduler = null;
+		}
+		if(tioServer != null){
+			tioServer.stop();
+		}
 	}
 }

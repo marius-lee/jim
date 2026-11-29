@@ -136,6 +136,59 @@ public class JdbcMessageStore implements ReliableMessageStore {
     }
 
     @Override
+    public void markDelivered(String userId, String messageId) {
+        if (userId == null || messageId == null) {
+            return;
+        }
+        String sql = "INSERT INTO im_offline_ack(user_id, msg_id, delivered_at, status, retry_count) "
+                + "VALUES(?,?,?,1,0) ON DUPLICATE KEY UPDATE "
+                + "delivered_at=VALUES(delivered_at), status=1, ack_at=NULL, retry_count=retry_count+1";
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setString(2, messageId);
+            ps.setLong(3, System.currentTimeMillis());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("mark offline delivered failed, msgId=" + messageId, e);
+        }
+    }
+
+    @Override
+    public void markAcked(String userId, String messageId) {
+        if (userId == null || messageId == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        String sql = "INSERT INTO im_offline_ack(user_id, msg_id, delivered_at, ack_at, status, retry_count) "
+                + "VALUES(?,?,?,?,2,0) ON DUPLICATE KEY UPDATE ack_at=VALUES(ack_at), status=2";
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setString(2, messageId);
+            ps.setLong(3, now);
+            ps.setLong(4, now);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("mark offline acked failed, msgId=" + messageId, e);
+        }
+    }
+
+    @Override
+    public void markRead(String userId, String messageId, Long readTime) {
+        if (userId == null || messageId == null) {
+            return;
+        }
+        String sql = "INSERT IGNORE INTO im_message_read(msg_id, user_id, read_time) VALUES(?,?,?)";
+        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, messageId);
+            ps.setString(2, userId);
+            ps.setLong(3, readTime == null ? System.currentTimeMillis() : readTime);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("mark message read failed, msgId=" + messageId, e);
+        }
+    }
+
+    @Override
     public List<ChatBody> historyMessages(String userId, String peerId, String groupId,
                                           Double beginTime, Double endTime, Integer offset, Integer count) {
         StringBuilder sql = new StringBuilder(

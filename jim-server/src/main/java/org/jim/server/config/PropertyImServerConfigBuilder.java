@@ -57,6 +57,16 @@ public class PropertyImServerConfigBuilder extends ImServerConfigBuilder<ImServe
 		persistenceConfig.setJdbcUser(PropUtil.get("jim.jdbc.user", ""));
 		persistenceConfig.setJdbcPassword(PropUtil.get("jim.jdbc.password", ""));
 
+		ReliableConfig reliableConfig = new ReliableConfig();
+		reliableConfig.setEnabled(PropUtil.getBoolean("jim.reliable.enabled", Boolean.FALSE));
+		reliableConfig.setAckEnabled(PropUtil.getBoolean("jim.reliable.ack.enabled", Boolean.FALSE));
+		reliableConfig.setRetryEnabled(PropUtil.getBoolean("jim.reliable.retry.enabled", Boolean.FALSE));
+		reliableConfig.setReadReceiptEnabled(PropUtil.getBoolean("jim.reliable.readReceipt.enabled", Boolean.FALSE));
+		reliableConfig.setOfflineAckDeleteEnabled(PropUtil.getBoolean("jim.reliable.offline.ackDelete.enabled", Boolean.FALSE));
+		reliableConfig.setRetryIntervalMs(PropUtil.getInt("jim.reliable.retry.interval.ms", reliableConfig.getRetryIntervalMs()));
+		reliableConfig.setRetryMaxAttempts(PropUtil.getInt("jim.reliable.retry.maxAttempts", reliableConfig.getRetryMaxAttempts()));
+		reliableConfig.setAckWindowSeconds(PropUtil.getInt("jim.reliable.ack.window.seconds", reliableConfig.getAckWindowSeconds()));
+
 		return ImServerConfig.newBuilder()
 				.bindIp(PropUtil.get("jim.bind.ip"))
 				.bindPort(PropUtil.getInt("jim.port"))
@@ -69,6 +79,7 @@ public class PropertyImServerConfigBuilder extends ImServerConfigBuilder<ImServe
 				.isSSL(PropUtil.get("jim.ssl", ImServerConfig.OFF))
 				.securityConfig(securityConfig)
 				.persistenceConfig(persistenceConfig)
+				.reliableConfig(reliableConfig)
 				.build();
 	}
 }

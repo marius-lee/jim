@@ -112,6 +112,11 @@ public class Message implements Serializable{
 			this.cmd = cmd;
 			return theBuilder;
 		}
+		public B extras(JSONObject extras) {
+			this.extras = extras;
+			return theBuilder;
+		}
+
 		public B addExtra(String key , Object value) {
 			 if (null == value) {
 	                return theBuilder;

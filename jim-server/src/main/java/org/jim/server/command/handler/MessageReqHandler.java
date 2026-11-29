@@ -1,5 +1,6 @@
 package org.jim.server.command.handler;
 
+import com.alibaba.fastjson.JSONObject;
 import org.apache.commons.lang3.StringUtils;
 import org.jim.core.ImChannelContext;
 import org.jim.core.ImPacket;
@@ -16,7 +17,9 @@ import org.jim.core.utils.JsonKit;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.config.ImServerConfig;
 import org.jim.server.config.PersistenceConfig;
+import org.jim.server.config.ReliableConfig;
 import org.jim.server.metrics.MetricsRegistry;
+import org.jim.server.reliable.ReliableSequence;
 import org.jim.server.protocol.ProtocolManager;
 import org.jim.server.store.ReliableMessageStore;
 import org.slf4j.Logger;
@@ -83,10 +86,11 @@ public class MessageReqHandler extends AbstractCmdHandler {
 
         ImServerConfig imServerConfig = ImConfig.Global.get();
         PersistenceConfig persistenceConfig = imServerConfig == null ? null : imServerConfig.getPersistenceConfig();
+        ReliableConfig reliableConfig = imServerConfig == null ? null : imServerConfig.getReliableConfig();
         if (persistenceConfig != null && persistenceConfig.isJdbcEnabled()
                 && persistenceConfig.getMessageStore() != null) {
             return handleJdbc(persistenceConfig.getMessageStore(), imChannelContext,
-                    userId, fromUserId, groupId, beginTime, endTime, offset, count, type);
+                    userId, fromUserId, groupId, beginTime, endTime, offset, count, type, reliableConfig);
         }
 
         //兼容路径：沿用原 Redis MessageHelper;
@@ -124,11 +128,11 @@ public class MessageReqHandler extends AbstractCmdHandler {
         return ProtocolManager.Converter.respPacket(resPacket, imChannelContext);
     }
 
-    /** MySQL 可信源查询；离线消息返回后即确认（一期语义，二期改为 ACK 后确认）。 */
+    /** MySQL 可信源查询；二期开启严格 ACK 后改为 ACK 到达才删除离线记录。 */
     private ImPacket handleJdbc(ReliableMessageStore store, ImChannelContext imChannelContext,
                                 String userId, String fromUserId, String groupId,
                                 Double beginTime, Double endTime, Integer offset, Integer count,
-                                Integer type) throws ImException {
+                                Integer type, ReliableConfig reliableConfig) throws ImException {
         try {
             List<ChatBody> messages = (0 == type)
                     ? store.offlineMessages(userId, fromUserId, groupId)
@@ -146,12 +150,17 @@ public class MessageReqHandler extends AbstractCmdHandler {
                     append(messageData.getFriends(), StringUtils.isEmpty(peer) ? fromUserId : peer, message);
                 }
                 if (0 == type && message.getId() != null) {
-                    try {
-                        store.confirmOffline(userId, message.getId());
-                    } catch (Exception e) {
-                        // 确认失败不影响本次读取结果，待下次拉取重试。
-                        log.warn("confirm offline message failed, userId={}, msgId={}",
-                                userId, message.getId(), e);
+                    if (reliableConfig != null && reliableConfig.isEnabled()
+                            && reliableConfig.isOfflineAckDeleteEnabled()) {
+                        awaitOfflineAck(store, reliableConfig, userId, message);
+                    } else {
+                        try {
+                            store.confirmOffline(userId, message.getId());
+                        } catch (Exception e) {
+                            // 一期语义：确认失败不影响本次读取结果，待下次拉取重试。
+                            log.warn("confirm offline message failed, userId={}, msgId={}",
+                                    userId, message.getId(), e);
+                        }
                     }
                 }
             }
@@ -165,6 +174,31 @@ public class MessageReqHandler extends AbstractCmdHandler {
             MetricsRegistry.inc("message.query.failed");
             return getMessageFailedPacket(imChannelContext);
         }
+    }
+
+    /**
+     * 二期语义：离线消息只标记为已投递，不删除；等客户端 cmd=21 ACK 到达再删除。
+     */
+    private void awaitOfflineAck(ReliableMessageStore store, ReliableConfig reliableConfig,
+                                 String userId, ChatBody message) {
+        long seq = ReliableSequence.next();
+        JSONObject extras = message.getExtras() == null ? new JSONObject() : message.getExtras();
+        extras.put("seq", seq);
+        message.setExtras(extras);
+
+        try {
+            store.markDelivered(userId, message.getId());
+        } catch (Exception e) {
+            log.warn("mark offline delivered failed, userId={}, msgId={}", userId, message.getId(), e);
+        }
+        if (reliableConfig.getPendingAckRegistry() != null) {
+            reliableConfig.getPendingAckRegistry().register(
+                    userId, message.getId(), seq,
+                    org.jim.server.reliable.PendingAckRegistry.TYPE_OFFLINE,
+                    null, reliableConfig.getRetryIntervalMs(),
+                    reliableConfig.getRetryMaxAttempts(), reliableConfig.getAckWindowSeconds() * 1000L);
+        }
+        MetricsRegistry.inc("reliable.offline.awaitAck");
     }
 
     private static void append(Map<String, List<ChatBody>> map, String key, ChatBody message) {

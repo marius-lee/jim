@@ -59,6 +59,10 @@ public class ImServerConfig extends ImConfig {
      */
     private PersistenceConfig persistenceConfig;
     /**
+     * 二期可靠投递配置（ACK/重试/已读回执）;
+     */
+    private ReliableConfig reliableConfig;
+    /**
      * 开启
      */
     public static String ON = "on";
@@ -120,6 +124,8 @@ public class ImServerConfig extends ImConfig {
 
         private PersistenceConfig persistenceConfig;
 
+        private ReliableConfig reliableConfig;
+
         @Override
         protected Builder getThis() {
             return this;
@@ -170,6 +176,11 @@ public class ImServerConfig extends ImConfig {
             return getThis();
         }
 
+        public Builder reliableConfig(ReliableConfig reliableConfig){
+            this.reliableConfig = reliableConfig;
+            return getThis();
+        }
+
         @Override
         public ImServerConfig build(){
             ImServerConfig imServerConfig = new ImServerConfig(new DefaultImServerHandler(), this.imServerListener);
@@ -186,6 +197,7 @@ public class ImServerConfig extends ImConfig {
             imServerConfig.setWsConfig(this.wsConfig);
             imServerConfig.setSecurityConfig(this.securityConfig == null ? new SecurityConfig() : this.securityConfig);
             imServerConfig.setPersistenceConfig(this.persistenceConfig == null ? new PersistenceConfig() : this.persistenceConfig);
+            imServerConfig.setReliableConfig(this.reliableConfig == null ? new ReliableConfig() : this.reliableConfig);
             imServerConfig.setHeartbeatTimeout(this.heartbeatTimeout);
             imServerConfig.setImGroupListener(this.imGroupListener);
             imServerConfig.setImUserListener(this.imUserListener);
@@ -290,5 +302,13 @@ public class ImServerConfig extends ImConfig {
 
     public void setPersistenceConfig(PersistenceConfig persistenceConfig) {
         this.persistenceConfig = persistenceConfig;
+    }
+
+    public ReliableConfig getReliableConfig() {
+        return reliableConfig;
+    }
+
+    public void setReliableConfig(ReliableConfig reliableConfig) {
+        this.reliableConfig = reliableConfig;
     }
 }
