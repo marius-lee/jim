@@ -15,6 +15,8 @@ import org.jim.server.JimServerAPI;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.command.CommandManager;
 import org.jim.server.config.ImServerConfig;
+import org.jim.server.governance.Governance;
+import org.jim.server.metrics.MetricsRegistry;
 import org.jim.server.protocol.AbstractProtocolHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,16 +53,30 @@ public class TcpProtocolHandler extends AbstractProtocolHandler {
 
 	@Override
 	public void handler(ImPacket packet, ImChannelContext imChannelContext)throws ImException {
-		TcpPacket tcpPacket = (TcpPacket)packet;
-		AbstractCmdHandler cmdHandler = CommandManager.getCommand(tcpPacket.getCommand());
-		if(cmdHandler == null){
-			ImPacket imPacket = new ImPacket(Command.COMMAND_UNKNOW, new RespBody(Command.COMMAND_UNKNOW,ImStatus.C10017).toByte());
-			JimServerAPI.send(imChannelContext, imPacket);
+		String cmd = packet.getCommand() == null ? "unknown" : packet.getCommand().name();
+		if(!Governance.allow("tcp." + cmd) || !Governance.checkCircuit("tcp")){
+			MetricsRegistry.inc("governance.tcp.rejected");
 			return;
 		}
-		ImPacket response = cmdHandler.handler(tcpPacket, imChannelContext);
-		if(Objects.nonNull(response) && tcpPacket.getSynSeq() < 1){
-			JimServerAPI.send(imChannelContext, response);
+		try{
+			TcpPacket tcpPacket = (TcpPacket)packet;
+			AbstractCmdHandler cmdHandler = CommandManager.getCommand(tcpPacket.getCommand());
+			if(cmdHandler == null){
+				ImPacket imPacket = new ImPacket(Command.COMMAND_UNKNOW, new RespBody(Command.COMMAND_UNKNOW,ImStatus.C10017).toByte());
+				JimServerAPI.send(imChannelContext, imPacket);
+				return;
+			}
+			ImPacket response = cmdHandler.handler(tcpPacket, imChannelContext);
+			if(Objects.nonNull(response) && tcpPacket.getSynSeq() < 1){
+				JimServerAPI.send(imChannelContext, response);
+			}
+			Governance.success("tcp");
+		}catch(ImException e){
+			Governance.failure("tcp");
+			throw e;
+		}catch(RuntimeException e){
+			Governance.failure("tcp");
+			throw e;
 		}
 	}
 

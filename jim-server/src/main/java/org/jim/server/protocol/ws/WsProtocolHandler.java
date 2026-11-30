@@ -21,6 +21,8 @@ import org.jim.server.JimServerAPI;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.command.CommandManager;
 import org.jim.server.config.ImServerConfig;
+import org.jim.server.governance.Governance;
+import org.jim.server.metrics.MetricsRegistry;
 import org.jim.server.protocol.AbstractProtocolHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,20 +82,34 @@ public class WsProtocolHandler extends AbstractProtocolHandler {
 
 	@Override
 	public void handler(ImPacket imPacket, ImChannelContext imChannelContext) throws ImException {
-		WsRequestPacket wsRequestPacket = (WsRequestPacket) imPacket;
-		AbstractCmdHandler cmdHandler = CommandManager.getCommand(wsRequestPacket.getCommand());
-		if(cmdHandler == null){
-			//是否ws分片发包尾帧包
-			if(!wsRequestPacket.isWsEof()) {
-				return;
-			}
-			ImPacket wsPacket = new ImPacket(Command.COMMAND_UNKNOW, new RespBody(Command.COMMAND_UNKNOW,ImStatus.C10017).toByte());
-			JimServerAPI.send(imChannelContext, wsPacket);
+		String cmd = imPacket.getCommand() == null ? "unknown" : imPacket.getCommand().name();
+		if(!Governance.allow("ws." + cmd) || !Governance.checkCircuit("ws")){
+			MetricsRegistry.inc("governance.ws.rejected");
 			return;
 		}
-		ImPacket response = cmdHandler.handler(wsRequestPacket, imChannelContext);
-		if(Objects.nonNull(response)){
-			JimServerAPI.send(imChannelContext, response);
+		try{
+			WsRequestPacket wsRequestPacket = (WsRequestPacket) imPacket;
+			AbstractCmdHandler cmdHandler = CommandManager.getCommand(wsRequestPacket.getCommand());
+			if(cmdHandler == null){
+				//是否ws分片发包尾帧包
+				if(!wsRequestPacket.isWsEof()) {
+					return;
+				}
+				ImPacket wsPacket = new ImPacket(Command.COMMAND_UNKNOW, new RespBody(Command.COMMAND_UNKNOW,ImStatus.C10017).toByte());
+				JimServerAPI.send(imChannelContext, wsPacket);
+				return;
+			}
+			ImPacket response = cmdHandler.handler(wsRequestPacket, imChannelContext);
+			if(Objects.nonNull(response)){
+				JimServerAPI.send(imChannelContext, response);
+			}
+			Governance.success("ws");
+		}catch(ImException e){
+			Governance.failure("ws");
+			throw e;
+		}catch(RuntimeException e){
+			Governance.failure("ws");
+			throw e;
 		}
 	}
 

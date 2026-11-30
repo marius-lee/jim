@@ -11,6 +11,7 @@ import org.jim.core.packets.Command;
 import org.jim.core.packets.RespBody;
 import org.jim.server.ImServerChannelContext;
 import org.jim.server.JimServerAPI;
+import org.jim.server.cluster.bus.ScaleOut;
 import org.jim.server.command.AbstractCmdHandler;
 import org.jim.server.config.ImServerConfig;
 import org.jim.server.config.PersistenceConfig;
@@ -68,9 +69,15 @@ public class ChatReqHandler extends AbstractCmdHandler {
 		//设置同步序列号;
 		chatPacket.setSynSeq(packet.getSynSeq());
 		boolean isStore = imServerConfig != null && ImServerConfig.ON.equals(imServerConfig.getIsStore());
+		boolean gateway = ScaleOut.isGatewayActive();
 		//私聊
 		if(ChatType.CHAT_TYPE_PRIVATE.getNumber() == chatBody.getChatType()){
 			String toId = chatBody.getTo();
+			//网关节点不持有业务连接：由异步处理器经总线转发，本地不再判断在线状态。
+			if(gateway){
+				MetricsRegistry.inc("chat.gateway.forwarded");
+				return ProtocolManager.Packet.success(channelContext);
+			}
 			if(ChatKit.isOnline(toId, isStore)){
 				JimServerAPI.sendToUser(toId, chatPacket);
 				if(reliableRetry && reliableSeq != null && reliableConfig.getPendingAckRegistry() != null){
@@ -92,6 +99,10 @@ public class ChatReqHandler extends AbstractCmdHandler {
 		//群聊
 		}else if(ChatType.CHAT_TYPE_PUBLIC.getNumber() == chatBody.getChatType()){
 			String groupId = chatBody.getGroupId();
+			if(gateway){
+				MetricsRegistry.inc("chat.gateway.forwarded");
+				return ProtocolManager.Packet.success(channelContext);
+			}
 			JimServerAPI.sendToGroup(groupId, chatPacket);
 			MetricsRegistry.inc("chat.group");
 			//发送成功响应包

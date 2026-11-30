@@ -81,10 +81,10 @@
 | 阶段 | 主题 | 主要内容 | 状态 |
 |---|---|---|---|
 | Phase 0 | 基线梳理 | 通读全部代码、输出差距清单 | 已完成 |
-| **Phase 1** | **核心可靠性与安全** | JWT/PBKDF2、账号 SPI、MySQL 消息存储、幂等、5 个 Handler 修复、健康/指标、配置模板、单元测试 | **本次实现** |
-| Phase 2 | 可靠投递增强 | cmd=21 ACK、cmd=23 已读回执、序号去重窗口、在线超时重发、离线 ACK 后才删除 | 本次实现 |
-| Phase 3 | 治理与可观测 | Micrometer/Prometheus、慢查询与连接池监控、限流熔断、优雅停机、配置中心化 | 待做 |
-| Phase 4 | 规模化演进 | 独立网关层、连接分片、一致性哈希路由、跨节点消息总线（Kafka/Pulsar）、多机房 | 待做 |
+| Phase 1 | 核心可靠性与安全 | JWT/PBKDF2、账号 SPI、MySQL 消息存储、幂等、5 个 Handler 修复、健康/指标、配置模板、单元测试 | 已完成 |
+| Phase 2 | 可靠投递增强 | cmd=21 ACK、cmd=23 已读回执、序号去重窗口、在线超时重发、离线 ACK 后才删除 | 已完成 |
+| Phase 3 | 治理与可观测 | Prometheus 文本端点、Micrometer 可选桥接、慢查询与连接池监控、限流熔断、优雅停机、配置热加载 | 已完成 |
+| Phase 4 | 规模化演进 | 独立网关层、连接分片、一致性哈希路由、跨节点消息总线（Redis/Kafka/Pulsar/local）、多机房标签 | 已完成 |
 
 ---
 
@@ -191,6 +191,46 @@
 | `jim.reliable.retry.maxAttempts` | `3` | 最大重发次数；耗尽后转为离线队列 |
 | `jim.reliable.readReceipt.enabled` | `false` | 启用 cmd=23 已读回执，写入 `im_message_read` |
 
+### 7.2 三期配置键（全部默认关闭）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `jim.metrics.enabled` | `false` | 指标门面总开关；关闭时不影响旧计数器 |
+| `jim.metrics.prometheus.enabled` | `false` | 开启 `GET /api/admin/prometheus` 的 Prometheus 文本输出 |
+| `jim.metrics.micrometer.enabled` | `false` | classpath 有 micrometer-core 时镜像到 Micrometer 全局注册表，否则安全降级 |
+| `jim.metrics.slowQuery.enabled` | `false` | 记录 SQL 耗时超过阈值的慢查询 |
+| `jim.metrics.slowQuery.thresholdMs` | `1000` | 慢查询阈值 |
+| `jim.governance.rateLimit.enabled` | `false` | 命令级限流，key 为 `tcp.<cmd>`/`ws.<cmd>`/`http.<path>` |
+| `jim.governance.rateLimit.permitsPerSecond` | `50` | 每个 key 的每秒令牌数 |
+| `jim.governance.circuitBreaker.enabled` | `false` | TCP/WS/HTTP/SQL 三态熔断 |
+| `jim.governance.circuitBreaker.failureThreshold` | `5` | 连续失败阈值 |
+| `jim.governance.circuitBreaker.openMs` | `30000` | OPEN 冷却时间 |
+| `jim.graceful.enabled` | `false` | JVM 退出前先关闭连接并等待排空 |
+| `jim.graceful.timeoutMs` | `30000` | 排空超时 |
+| `jim.config.reload.enabled` | `false` | 轮询配置文件并刷新轻量开关 |
+| `jim.config.reload.file` | `config/jim.properties` | 热加载文件路径 |
+| `jim.config.reload.intervalMs` | `5000` | 轮询间隔（最小 1000ms） |
+| `jim.pool.enabled` | `false` | 启用内置 JDBC 连接池，关闭时仍为 DriverManager 直连 |
+| `jim.pool.maxActive` / `minIdle` | `8` / `0` | 连接池容量 |
+| `jim.pool.maxWaitMillis` | `5000` | 借连接超时 |
+| `jim.pool.validationQuery` | 空 | 连接校验 SQL；留空只检查 `isClosed()` |
+
+### 7.3 四期配置键（全部默认关闭）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `jim.gateway.enabled` | `false` | 独立网关模式；仅在消息总线可用时生效，否则自动回退 |
+| `jim.sharding.enabled` | `false` | 按 shardKey 做一致性哈希归属过滤 |
+| `jim.sharding.virtualNodes` | `160` | 每个真实节点的虚拟节点数 |
+| `jim.sharding.nodeId` | 空 | 本机节点 ID；留空使用框架生成的 clientId |
+| `jim.sharding.nodes` | 空 | 逗号分隔节点列表；留空只把本机加入哈希环 |
+| `jim.cluster.bus.enabled` | `false` | 启用跨节点消息总线并替代一期 Redis topic 广播 |
+| `jim.cluster.bus.type` | `redis` | `redis`/`kafka`/`pulsar`/`local` |
+| `jim.cluster.bus.topic` | `jim-cluster-bus` | 总线 topic |
+| `jim.cluster.bus.properties` | 空 | Kafka/Pulsar 外部属性文件；缺失时按内置默认值处理 |
+| `jim.zone.id` | 空 | 本机房标签 |
+| `jim.zone.preferLocal` | `false` | 为 true 时忽略其他 zone 的消息 |
+
 ---
 
 ## 8. 认证与消息流程
@@ -235,8 +275,9 @@ JDBC 关闭 -> 原 MessageHelper(Redis) 路径
 
 - `GET /api/health` → `{"status":"UP","version":"..."}`
 - `GET /api/admin/metrics` → 计数器 JSON 快照（chat/login/auth 等）
+- `GET /api/admin/prometheus` → Prometheus 文本 exposition；默认关闭时返回说明文本，不影响路由注册
 
-两个接口均为**新增路由**，不影响既有 `/api/message/send` 等。
+三个接口均为**新增路由**，不影响既有 `/api/message/send` 等。
 
 ### 9.2 一期验收标准
 
@@ -257,6 +298,24 @@ JDBC 关闭 -> 原 MessageHelper(Redis) 路径
 4. 重复 ACK（相同 `seq`）只处理一次，返回仍为成功。
 5. 打开 `retry.enabled=true`：在线接收方不 ACK 时，服务端按 `extras.seq` 重发；超过次数或对方离线后消息转入离线队列。
 6. 打开 `readReceipt.enabled=true`：`cmd=23` 成功后 `im_message_read` 有对应记录，返回 code=10024。
+
+### 9.4 三期验收标准
+
+1. 所有三期开关保持默认 false 时，启动、登录、聊天、HTTP API 与二期完全一致。
+2. 打开 `jim.metrics.prometheus.enabled=true` 后，`GET /api/admin/prometheus` 返回 `# TYPE`/计数行；Gauge 包含 `jim_db_pool_active`，SQL Summary 包含 `_count/_sum/_max`。
+3. 打开 `jim.metrics.slowQuery.enabled=true` 且阈值调低后，慢 SQL 写入 `jim_sql_slow_query_total` 并打印警告日志。
+4. 打开 `jim.governance.rateLimit.enabled=true` 并压低 permits，`tcp.<cmd>`/`http.<path>` 超额请求被拒绝并计入 `jim_governance_rate_limited_total`。
+5. 打开 `jim.governance.circuitBreaker.enabled=true` 后，连续失败达到阈值时入口快速失败，冷却后半开放行探测请求。
+6. 打开 `jim.graceful.enabled=true` 后，进程退出时先关闭连接并等待排空，超时才强制停机。
+7. 打开 `jim.config.reload.enabled=true` 并修改配置后，轻量治理开关在不重启的情况下刷新；数据源与总线不被重建。
+
+### 9.5 四期验收标准
+
+1. 所有四期开关保持默认 false 时，仍使用一期 `RedisCluster` topic 广播，cmd 1～20 与线格式不变。
+2. `jim.cluster.bus.enabled=true` 时，`ImClusterVO` 被转换为 `MessageEnvelope`，经 Redis/Kafka/Pulsar/local 总线发布；接收端重建 `ImPacket` 并保留 `fromCluster=true`。
+3. 打开 `jim.sharding.enabled=true` 后，同一 shardKey 恒定映射到同一节点；节点增删仅迁移部分键。
+4. 打开 `jim.gateway.enabled=true` 且总线可用时，网关不再本地落库/投递，聊天消息经总线交给属主节点持久化与分发；总线不可用时自动回退单机模式。
+5. 配置 `jim.zone.id` 且 `jim.zone.preferLocal=true` 时，仅处理本机房消息，跨机房消息计入 `jim_bus_zone_ignored_total`。
 
 ---
 
@@ -292,28 +351,29 @@ java -cp .:lib/* org.jim.server.demo.ImServerDemoStart
 
 ---
 
-## 11. 二期已解决与剩余限制
+## 11. 各阶段已解决与剩余限制
 
-### 11.1 二期已解决
+### 11.1 已解决
 
 1. 离线消息默认仍是「拉取即确认」；打开 `jim.reliable.offline.ackDelete.enabled` 后改为严格 ACK，客户端 cmd=21 确认后才删除离线队列记录。
 2. 新增 cmd=21 ACK / cmd=23 已读回执，均默认关闭；老客户端与 cmd 1~20 不受影响。
 3. 新增应用层 `extras.seq`、序号去重窗口、在线超时重发；重试耗尽或对方离线时转入离线队列。
 4. 已读回执写入独立表 `im_message_read`，不改 `im_message` 结构。
 
-### 11.2 仍待后续阶段处理
+### 11.2 剩余限制
 
-1. DB 操作仍每次新建连接，连接池（Druid/HikariCP）与慢查询监控放到 Phase 3。
-2. 集群 `RedisCluster` 仍是 topic 广播；跨节点 ACK 传播与 `toAll` 协议转换未完成。
-3. 指标仍是进程内计数器，重启丢失；Phase 3 接 Micrometer/Prometheus。
-4. Java 客户端 SDK 尚未内置自动 ACK；当前需要业务客户端显式发送 cmd=21/23。
-5. 群聊在线消息未做逐成员 ACK 重发；当前只对私聊做在线重发，群聊仍依赖离线队列兜底。
-6. 消息撤回、好友/群组管理、推送、文件服务与 JWT 密钥轮换仍不在本期范围。
+1. 内置连接池（`SimpleConnectionPool`）已提供，也可注入 Druid/HikariCP DataSource；默认仍为 DriverManager 直连。
+2. 指标以进程内累加为主，Prometheus 文本端点直接暴露进程内快照；Micrometer 为可选镜像，不持久化历史数据。
+3. Redis/Kafka/Pulsar/local 消息总线 SPI 已提供；Kafka/Pulsar 客户端不强制依赖，需业务自行加入对应 jar。
+4. 分片按 userId/groupId/channelId 的 shardKey 路由；节点成员列表来自静态配置，尚未接注册中心自动发现。
+5. Java 客户端 SDK 尚未内置自动 ACK；当前需要业务客户端显式发送 cmd=21/23。
+6. 群聊在线消息未做逐成员 ACK 重发；当前只对私聊做在线重发，群聊仍依赖离线队列兜底。
+7. 消息撤回、好友/群组管理、推送、文件服务与 JWT 密钥轮换仍不在本期范围。
 
 ---
 
 ## 12. 回滚策略
 
-- 配置回滚：`jim.security.mode=simple`、`jim.store.jdbc.enabled=false`、所有 `jim.reliable.*=false` 即可回到一期行为。
-- 代码回滚：一期新增类彼此独立，删除新增类并还原 7 个被修改文件即可。
+- 配置回滚：`jim.security.mode=simple`、`jim.store.jdbc.enabled=false`、所有 `jim.reliable.*=false`、`jim.metrics.*`/`jim.governance.*`/`jim.graceful.*`/`jim.config.reload.*`/`jim.pool.*`/`jim.gateway.*`/`jim.sharding.*`/`jim.cluster.bus.*`/`jim.zone.*` 保持默认即可逐阶段回到基线行为。
+- 代码回滚：各阶段新增类彼此独立，按阶段回退时删除对应新增类并还原该阶段修改的文件即可；修改 `jim.properties` 是先行的无代码回滚方式。
 - 数据回滚：DB 表为新增表，不修改 Redis key 结构；可独立 drop。

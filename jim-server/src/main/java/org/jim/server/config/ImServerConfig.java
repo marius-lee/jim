@@ -63,6 +63,18 @@ public class ImServerConfig extends ImConfig {
      */
     private ReliableConfig reliableConfig;
     /**
+     * 三期治理与可观测配置;
+     */
+    private GovernanceConfig governanceConfig;
+    /**
+     * 三期连接池配置;
+     */
+    private PoolConfig poolConfig;
+    /**
+     * 四期规模化配置（网关/分片/消息总线/多机房）;
+     */
+    private ScaleOutConfig scaleOutConfig;
+    /**
      * 开启
      */
     public static String ON = "on";
@@ -126,6 +138,12 @@ public class ImServerConfig extends ImConfig {
 
         private ReliableConfig reliableConfig;
 
+        private GovernanceConfig governanceConfig;
+
+        private PoolConfig poolConfig;
+
+        private ScaleOutConfig scaleOutConfig;
+
         @Override
         protected Builder getThis() {
             return this;
@@ -181,6 +199,21 @@ public class ImServerConfig extends ImConfig {
             return getThis();
         }
 
+        public Builder governanceConfig(GovernanceConfig governanceConfig){
+            this.governanceConfig = governanceConfig;
+            return getThis();
+        }
+
+        public Builder poolConfig(PoolConfig poolConfig){
+            this.poolConfig = poolConfig;
+            return getThis();
+        }
+
+        public Builder scaleOutConfig(ScaleOutConfig scaleOutConfig){
+            this.scaleOutConfig = scaleOutConfig;
+            return getThis();
+        }
+
         @Override
         public ImServerConfig build(){
             ImServerConfig imServerConfig = new ImServerConfig(new DefaultImServerHandler(), this.imServerListener);
@@ -198,6 +231,9 @@ public class ImServerConfig extends ImConfig {
             imServerConfig.setSecurityConfig(this.securityConfig == null ? new SecurityConfig() : this.securityConfig);
             imServerConfig.setPersistenceConfig(this.persistenceConfig == null ? new PersistenceConfig() : this.persistenceConfig);
             imServerConfig.setReliableConfig(this.reliableConfig == null ? new ReliableConfig() : this.reliableConfig);
+            imServerConfig.setGovernanceConfig(this.governanceConfig == null ? new GovernanceConfig() : this.governanceConfig);
+            imServerConfig.setPoolConfig(this.poolConfig == null ? new PoolConfig() : this.poolConfig);
+            imServerConfig.setScaleOutConfig(this.scaleOutConfig == null ? new ScaleOutConfig() : this.scaleOutConfig);
             imServerConfig.setHeartbeatTimeout(this.heartbeatTimeout);
             imServerConfig.setImGroupListener(this.imGroupListener);
             imServerConfig.setImUserListener(this.imUserListener);
@@ -310,5 +346,29 @@ public class ImServerConfig extends ImConfig {
 
     public void setReliableConfig(ReliableConfig reliableConfig) {
         this.reliableConfig = reliableConfig;
+    }
+
+    public GovernanceConfig getGovernanceConfig() {
+        return governanceConfig;
+    }
+
+    public void setGovernanceConfig(GovernanceConfig governanceConfig) {
+        this.governanceConfig = governanceConfig;
+    }
+
+    public PoolConfig getPoolConfig() {
+        return poolConfig;
+    }
+
+    public void setPoolConfig(PoolConfig poolConfig) {
+        this.poolConfig = poolConfig;
+    }
+
+    public ScaleOutConfig getScaleOutConfig() {
+        return scaleOutConfig;
+    }
+
+    public void setScaleOutConfig(ScaleOutConfig scaleOutConfig) {
+        this.scaleOutConfig = scaleOutConfig;
     }
 }

@@ -12,6 +12,8 @@ import org.jim.core.http.*;
 import org.jim.core.http.handler.IHttpRequestHandler;
 import org.jim.core.http.listener.IHttpServerListener;
 import org.jim.core.http.session.HttpSession;
+import org.jim.server.governance.Governance;
+import org.jim.server.metrics.MetricsRegistry;
 import org.jim.server.protocol.http.mvc.Routes;
 import org.jim.server.util.ClassUtils;
 import org.jim.server.util.HttpResps;
@@ -113,9 +115,18 @@ public class DefaultHttpRequestHandler implements IHttpRequestHandler,ImConst.Ht
 	@Override
 	public HttpResponse handler(HttpRequest request, RequestLine requestLine) throws ImException {
 		HttpResponse ret = null;
+		boolean failed = false;
 		try {
 			processCookieBeforeHandler(request, requestLine);
 			HttpSession httpSession = request.getHttpSession();
+
+			String governanceKey = "http." + requestLine.getPath();
+			if (!Governance.allow(governanceKey) || !Governance.checkCircuit("http")) {
+				MetricsRegistry.inc("governance.http.rejected");
+				ret = HttpResps.string(request, "Service Unavailable", "text/plain; charset=utf-8");
+				ret.setStatus(HttpResponseStatus.C503);
+				return ret;
+			}
 
 			if (httpServerListener != null) {
 				ret = httpServerListener.doBeforeHandler(request, requestLine, ret);
@@ -287,10 +298,16 @@ public class DefaultHttpRequestHandler implements IHttpRequestHandler,ImConst.Ht
 			ret = resp404(request, requestLine);//Resps.html(request, "404--并没有找到你想要的内容", httpConfig.getCharset());
 			return ret;
 		} catch (Exception e) {
+			failed = true;
 			logError(request, requestLine, e);
 			ret = resp500(request, requestLine, e);//Resps.html(request, "500--服务器出了点故障", httpConfig.getCharset());
 			return ret;
 		} finally {
+			if (failed) {
+				Governance.failure("http");
+			} else {
+				Governance.success("http");
+			}
 			if (ret != null) {
 				try {
 					processCookieAfterHandler(request, requestLine, ret);

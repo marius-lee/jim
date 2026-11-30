@@ -7,7 +7,10 @@ import io.github.lukehutch.fastclasspathscanner.FastClasspathScanner;
 import io.github.lukehutch.fastclasspathscanner.matchprocessor.ClassAnnotationMatchProcessor;
 import io.github.lukehutch.fastclasspathscanner.matchprocessor.MethodAnnotationMatchProcessor;
 import org.apache.commons.lang3.StringUtils;
+import org.jim.core.http.HttpRequest;
 import org.jim.server.protocol.http.annotation.RequestPath;
+import org.jim.server.protocol.http.api.AdminController;
+import org.jim.server.protocol.http.api.HttpApiController;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.tio.utils.json.Json;
@@ -164,7 +167,10 @@ public class Routes {
 			});
 			
 			fastClasspathScanner.scan();
-			
+
+			// 运维接口必须可靠注册：FastClasspathScanner 在 jar 包模式下可能漏掉新增方法/类。
+			registerBuiltInRoutes();
+
 			log.debug("class  mapping\r\n{}", Json.toFormatedJson(pathClassMap));
 //			log.info("classPathMap scan result :\r\n {}\r\n", Json.toFormatedJson(classPathMap));
 			log.debug("method mapping\r\n{}", Json.toFormatedJson(pathMethodstrMap));
@@ -203,6 +209,38 @@ public class Routes {
 		}
 		
 		return initPath;
+	}
+
+	/** 显式注册运维路由，避免依赖 classpath 扫描器的版本差异。 */
+	private void registerBuiltInRoutes() {
+		registerRoute(HttpApiController.class, "/api", "/health", "health");
+		registerRoute(AdminController.class, "/api/admin", "/metrics", "metrics");
+		registerRoute(AdminController.class, "/api/admin", "/prometheus", "prometheus");
+	}
+
+	private void registerRoute(Class<?> controllerClass, String beanPath, String methodPath, String methodName) {
+		try {
+			Object bean = pathBeanMap.get(beanPath);
+			if (bean == null || !controllerClass.isInstance(bean)) {
+				bean = controllerClass.newInstance();
+				pathBeanMap.put(beanPath, bean);
+				pathClassMap.put(beanPath, controllerClass);
+			}
+			if (!classPathMap.containsKey(controllerClass)) {
+				classPathMap.put(controllerClass, beanPath);
+			}
+
+			Method method = controllerClass.getMethod(methodName, HttpRequest.class);
+			String completePath = beanPath + methodPath;
+			if (!pathMethodMap.containsKey(completePath)) {
+				pathMethodMap.put(completePath, method);
+				pathMethodstrMap.put(completePath, controllerClass.getName() + "." + methodName + "(request)");
+				methodParamnameMap.put(method, new String[]{"request"});
+				methodBeanMap.put(method, bean);
+			}
+		} catch (Exception e) {
+			log.error("register built-in route {}{} failed: {}", beanPath, methodPath, e.toString(), e);
+		}
 	}
 
 	/**
